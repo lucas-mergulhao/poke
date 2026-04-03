@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>Pokémon Online - Arena Final</title>
+    <script src="https://www.gstatic.com/firebasejs/9.1.3/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.1.3/firebase-database-compat.js"></script>
+    <style>
+        body { font-family: 'Courier New', Courier, monospace; background-color: #f0f0f0; text-align: center; padding: 20px; }
+        #game-container { background: white; max-width: 600px; margin: 0 auto; padding: 20px; border: 4px solid #333; border-radius: 10px; box-shadow: 10px 10px 0px #ccc; }
+        
+        /* Estilo das Barras de Vida */
+        .hp-container { background: #ddd; width: 100%; height: 20px; border-radius: 10px; border: 2px solid #333; margin-top: 5px; overflow: hidden; }
+        .hp-fill { height: 100%; width: 100%; transition: width 0.5s ease-in-out, background-color 0.3s; background-color: #4CAF50; }
+        
+        .pokemon-img { height: 120px; image-rendering: pixelated; margin: 10px; }
+        .battle-flex { display: flex; justify-content: space-around; align-items: flex-end; margin-bottom: 20px; }
+        
+        .log { background: #333; color: #fff; padding: 10px; height: 120px; overflow-y: auto; margin: 10px 0; border-radius: 5px; text-align: left; font-size: 0.9em; }
+        button { padding: 10px 15px; margin: 5px; cursor: pointer; font-weight: bold; background: #ffcb05; border: 3px solid #3d7dca; border-radius: 8px; }
+        button:hover:not(:disabled) { background: #3d7dca; color: white; }
+        button:disabled { background: #ccc; border-color: #999; cursor: not-allowed; opacity: 0.7; }
+        
+        .btn-curar { background: #4CAF50; border-color: #2e7d32; color: white; }
+        .hidden { display: none; }
+        .player-dot { height: 12px; width: 12px; border-radius: 50%; display: inline-block; }
+        .online { background-color: #4CAF50; }
+        .offline { background-color: #f44336; }
+        .cd-text { font-size: 0.7em; display: block; color: #555; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <h1>Pokémon Arena</h1>
+    <div id="status-conexao" style="font-size: 0.8em; color: #666;">Conectando...</div>
+
+    <div id="lobby-screen">
+        <div style="background: #fff9e6; padding: 15px; border: 2px dashed #ffcb05; border-radius: 10px;">
+            <input type="text" id="input-nome" placeholder="Nome do Treinador..." maxlength="12" style="padding:10px; width:70%; margin-bottom:10px;">
+            <br>
+            <button onclick="entrarNoLobby()">ENTRAR NA BATALHA</button>
+            <div style="margin-top:10px; text-align:left; display:inline-block;">
+                <p><span id="dot-p1" class="player-dot offline"></span> P1: <span id="status-p1">Vazio</span></p>
+                <p><span id="dot-p2" class="player-dot offline"></span> P2: <span id="status-p2">Vazio</span></p>
+            </div>
+        </div>
+    </div>
+    
+    <div id="setup" class="hidden">
+        <h3>Escolha seu Pokémon, <span id="boas-vindas"></span>!</h3>
+        <button onclick="escolherPokemon(1)">Bulbasaur</button>
+        <button onclick="escolherPokemon(2)">Charmander</button>
+        <button onclick="escolherPokemon(3)">Squirtle</button>
+    </div>
+
+    <div id="battle" class="hidden">
+        <div id="turno-aviso" style="font-weight: bold; margin-bottom: 5px;"></div>
+        
+        <div class="battle-flex">
+            <div style="width: 45%;">
+                <span id="trainerInimigo" style="font-size: 0.7em;"></span><br>
+                <b id="nameInimigo">...</b>
+                <div class="hp-container"><div id="barInimigo" class="hp-fill"></div></div>
+                <span style="font-size: 0.8em;"><span id="vidaInimigo">500</span>/500 HP</span><br>
+                <img id="imgInimigo" class="pokemon-img" src="">
+            </div>
+            
+            <div style="width: 45%;">
+                <span id="trainerVoce" style="font-size: 0.7em;"></span><br>
+                <b id="nameVoce">...</b>
+                <div class="hp-container"><div id="barVoce" class="hp-fill"></div></div>
+                <span style="font-size: 0.8em;"><span id="vidaVoce">500</span>/500 HP</span><br>
+                <img id="imgVoce" class="pokemon-img" src="">
+            </div>
+        </div>
+
+        <div id="log" class="log"></div>
+        <div id="ataques"></div>
+        
+        <button onclick="resetarJogo()" style="background: #ff4444; color: white; margin-top: 15px; border:none; padding:5px 10px;">Resetar Arena</button>
+    </div>
+</div>
+
+<script>
+    const firebaseConfig = {
+        apiKey: "AIzaSyDen_zc6Uwdp0wUInvxdWpNjhQDGCAlvCU",
+        authDomain: "pokemon-gam.firebaseapp.com",
+        databaseURL: "https://pokemon-gam-default-rtdb.firebaseio.com",
+        projectId: "pokemon-gam",
+        storageBucket: "pokemon-gam.firebasestorage.app",
+        messagingSenderId: "121978400303",
+        appId: "1:121978400303:web:f1da7c2c61a6174b1860da"
+    };
+
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const gameRef = db.ref('arena_pokemon');
+
+    let meuId = ""; 
+    let meuPokeId = null;
+    let meuNomeTreinador = "";
+    let dadosPartida = {};
+    let cooldowns = [0, 0, 0]; 
+    let curasDisponiveis = 2;
+
+    const ataquesInfo = {
+        1: { nome: "Bulbasaur", img: "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/1.png", lista: ["Chicote Poderoso", "Folha Navalha", "Investida"] },
+        2: { nome: "Charmander", img: "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/4.png", lista: ["Explosão de Fogo", "Presa de Fogo", "Brasa"] },
+        3: { nome: "Squirtle", img: "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/7.png", lista: ["Hidro Bomba", "Jato d'Água", "Bolhas"] }
+    };
+
+    gameRef.on('value', (snapshot) => {
+        const data = snapshot.val() || {};
+        dadosPartida = data;
+        
+        // Lobby Status
+        document.getElementById('status-p1').innerText = data.p1_online ? data.p1_nome_treinador : "Vazio";
+        document.getElementById('dot-p1').className = data.p1_online ? "player-dot online" : "player-dot offline";
+        document.getElementById('status-p2').innerText = data.p2_online ? data.p2_nome_treinador : "Vazio";
+        document.getElementById('dot-p2').className = data.p2_online ? "player-dot online" : "player-dot offline";
+
+        if (data.p1_online && data.p2_online && meuId && !meuPokeId) {
+            document.getElementById('lobby-screen').classList.add('hidden');
+            document.getElementById('setup').classList.remove('hidden');
+        }
+
+        if (meuPokeId) atualizarInterfaceBatalha(data);
+    });
+
+    function entrarNoLobby() {
+        const nome = document.getElementById('input-nome').value.trim();
+        if (!nome) return alert("Digite seu nome!");
+        meuNomeTreinador = nome;
+        document.getElementById('boas-vindas').innerText = nome;
+
+        gameRef.once('value', (snapshot) => {
+            const data = snapshot.val() || {};
+            if (!data.p1_online) meuId = 'p1';
+            else if (!data.p2_online) meuId = 'p2';
+            else return alert("Sala cheia!");
+
+            gameRef.child(`${meuId}_online`).onDisconnect().set(false);
+            let updates = {};
+            updates[`${meuId}_online`] = true;
+            updates[`${meuId}_nome_treinador`] = meuNomeTreinador;
+            updates[`${meuId}_hp`] = 500;
+            gameRef.update(updates);
+            document.getElementById('status-conexao').innerText = `Você é o ${meuId.toUpperCase()}`;
+        });
+    }
+
+    function escolherPokemon(id) {
+        meuPokeId = id;
+        let updates = {};
+        updates[`${meuId}_nome_poke`] = ataquesInfo[id].nome;
+        updates[`${meuId}_img`] = ataquesInfo[id].img;
+        updates['log'] = `${meuNomeTreinador} enviou ${ataquesInfo[id].nome}!`;
+        if (meuId === 'p1') updates['turno'] = 'p1';
+        gameRef.update(updates);
+        document.getElementById('setup').classList.add('hidden');
+        document.getElementById('battle').classList.remove('hidden');
+    }
+
+    function atualizarInterfaceBatalha(data) {
+        const oponenteId = meuId === 'p1' ? 'p2' : 'p1';
+        const ambosProntos = data.p1_nome_poke && data.p2_nome_poke;
+
+        // Atualiza Textos e Imagens
+        document.getElementById('nameVoce').innerText = data[`${meuId}_nome_poke`] || "...";
+        document.getElementById('vidaVoce').innerText = data[`${meuId}_hp`];
+        document.getElementById('imgVoce').src = data[`${meuId}_img`] || "";
+        
+        document.getElementById('nameInimigo').innerText = data[`${oponenteId}_nome_poke`] || "Escolhendo...";
+        document.getElementById('vidaInimigo').innerText = data[`${oponenteId}_hp`];
+        document.getElementById('imgInimigo').src = data[`${oponenteId}_img`] || "";
+
+        // Atualiza Barras de Vida
+        atualizarBarra(document.getElementById('barVoce'), data[`${meuId}_hp`]);
+        atualizarBarra(document.getElementById('barInimigo'), data[`${oponenteId}_hp`]);
+
+        if (data.log) adicionarLog(data.log);
+
+        // Controle de Turno
+        const aviso = document.getElementById('turno-aviso');
+        if (ambosProntos) {
+            if (data.turno === meuId) {
+                aviso.innerText = "SEU TURNO!"; aviso.style.color = "green";
+                gerarBotoes(meuPokeId);
+            } else {
+                aviso.innerText = "ESPERANDO OPONENTE..."; aviso.style.color = "red";
+                document.getElementById('ataques').innerHTML = "";
+            }
+        }
+
+        if (data.p1_hp <= 0 || data.p2_hp <= 0) {
+            adicionarLog("<strong>A BATALHA TERMINOU!</strong>");
+            document.getElementById('ataques').innerHTML = "FIM DE JOGO";
+        }
+    }
+
+    function atualizarBarra(elemento, hp) {
+        let perc = (hp / 500) * 100;
+        elemento.style.width = perc + "%";
+        if (perc > 50) elemento.style.backgroundColor = "#4CAF50";
+        else if (perc > 20) elemento.style.backgroundColor = "#ffcb05";
+        else elemento.style.backgroundColor = "#f44336";
+    }
+
+    function realizarAção(tipo, index, nome) {
+        const oponenteId = meuId === 'p1' ? 'p2' : 'p1';
+        let updates = {};
+        
+        if (tipo === 'ataque') {
+            let dano = index === 0 ? 100 : (index === 1 ? 50 : 25);
+            if (index === 0) cooldowns[0] = 4;
+            if (index === 1) cooldowns[1] = 3;
+            updates[`${oponenteId}_hp`] = Math.max(0, dadosPartida[`${oponenteId}_hp`] - dano);
+            updates['log'] = `${meuNomeTreinador}: ${nome}!`;
+        } else {
+            curasDisponiveis--;
+            updates[`${meuId}_hp`] = Math.min(500, dadosPartida[`${meuId}_hp`] + 100);
+            updates['log'] = `${meuNomeTreinador} usou Cura!`;
+        }
+
+        cooldowns = cooldowns.map(c => Math.max(0, c - 1));
+        updates['turno'] = oponenteId;
+        gameRef.update(updates);
+    }
+
+    function gerarBotoes(id) {
+        const div = document.getElementById('ataques');
+        div.innerHTML = '';
+        ataquesInfo[id].lista.forEach((atq, i) => {
+            let btn = document.createElement('button');
+            btn.innerHTML = atq + (cooldowns[i] > 0 ? `<span class="cd-text">CD: ${cooldowns[i]}</span>` : "");
+            btn.disabled = cooldowns[i] > 0;
+            btn.onclick = () => realizarAção('ataque', i, atq);
+            div.appendChild(btn);
+        });
+        
+        let btnCura = document.createElement('button');
+        btnCura.className = "btn-curar";
+        btnCura.innerHTML = `CURA (${curasDisponiveis})`;
+        btnCura.disabled = curasDisponiveis <= 0 || dadosPartida[`${meuId}_hp`] >= 500;
+        btnCura.onclick = () => realizarAção('cura');
+        div.appendChild(btnCura);
+    }
+
+    let ultimoLog = "";
+    function adicionarLog(t) {
+        if (t === ultimoLog) return;
+        const l = document.getElementById('log');
+        l.innerHTML += t + "<br>";
+        l.scrollTop = l.scrollHeight;
+        ultimoLog = t;
+    }
+
+    function resetarJogo() {
+        gameRef.set({ p1_online: false, p2_online: false, log: "Arena Reiniciada!" }).then(() => location.reload());
+    }
+</script>
+</body>
+</html>
